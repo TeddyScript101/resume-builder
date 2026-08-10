@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 require('dotenv').config();
+const { PDFDocument } = require('pdf-lib');
 const { parseResume } = require('./parse-resume');
 const { createResumePDF, createCoverLetterPDF } = require('./create-pdf');
 
@@ -12,6 +13,35 @@ const JOB_FILE = path.join(ROOT, 'jobs/current.txt');
 const MY_RESUME = path.join(ROOT, 'data/my-resume.md');
 const MY_INFO = path.join(ROOT, 'data/my-info.json');
 const OUTPUT_DIR = path.join(ROOT, 'output');
+const CAPABILITY_OVERVIEW = path.join(ROOT, 'data/teddy_yee_capability_overview.pdf');
+
+async function appendCapabilityOverview(coverLetterBuffer) {
+  const coverLetterDoc = await PDFDocument.load(coverLetterBuffer);
+  const overviewBytes = fs.readFileSync(CAPABILITY_OVERVIEW);
+  const overviewDoc = await PDFDocument.load(overviewBytes);
+
+  const [refPage] = coverLetterDoc.getPages();
+  const targetWidth = refPage.getWidth();
+  const targetHeight = refPage.getHeight();
+
+  // Overview pages may be a different page size (e.g. A4 vs Letter) — embed each as a
+  // scaled, centered image on a new page matching the cover letter's size, no distortion.
+  const embeddedPages = await coverLetterDoc.embedPdf(overviewDoc, overviewDoc.getPageIndices());
+  embeddedPages.forEach(embedded => {
+    const scale = Math.min(targetWidth / embedded.width, targetHeight / embedded.height);
+    const drawWidth = embedded.width * scale;
+    const drawHeight = embedded.height * scale;
+    const page = coverLetterDoc.addPage([targetWidth, targetHeight]);
+    page.drawPage(embedded, {
+      x: (targetWidth - drawWidth) / 2,
+      y: (targetHeight - drawHeight) / 2,
+      width: drawWidth,
+      height: drawHeight
+    });
+  });
+
+  return Buffer.from(await coverLetterDoc.save());
+}
 
 function postToAPI(companyName, jobTitle, resumeContent, coverLetterContent) {
   return new Promise((resolve) => {
@@ -42,11 +72,11 @@ function detectCompanyName(jobText) {
   const explicit = jobText.match(/^Company:\s*(.+)$/im);
   if (explicit && !/description/i.test(explicit[1])) return explicit[1].trim();
 
-  // Try first non-empty line (often the company name when pasted from LinkedIn)
-  const firstLine = jobText.split('\n').map(l => l.trim()).find(l => l.length > 1 && l.length < 60);
-  if (firstLine && !/job|role|position|engineer|developer|manager|analyst|description/i.test(firstLine)) {
-    return firstLine;
-  }
+  // Scan the first few non-empty lines for one that looks like a company name
+  // (often pasted from LinkedIn/Seek, where line 1 is the job title, not the company)
+  const candidateLines = jobText.split('\n').map(l => l.trim()).filter(l => l.length > 1 && l.length < 60).slice(0, 5);
+  const companyLine = candidateLines.find(l => !/job|role|position|engineer|developer|manager|analyst|description/i.test(l));
+  if (companyLine) return companyLine;
 
   // Try "@ Company" or "at Company" patterns
   const atMatch = jobText.match(/(?:@|at)\s+([A-Z][a-zA-Z0-9\s]+?)(?:\s*[|\-,\n])/);
@@ -67,9 +97,10 @@ async function main() {
   const args = process.argv.slice(2);
   const fromJsonIndex = args.indexOf('--from-json');
   const fromJsonPath = fromJsonIndex !== -1 ? args[fromJsonIndex + 1] : null;
+  const withOverview = !args.includes('--without-overview');
 
   const myInfo = JSON.parse(fs.readFileSync(MY_INFO, 'utf-8'));
-  let data, baseName, companyName;
+  let data, baseName, companyName, clBodyFile;
 
   if (fromJsonPath) {
     if (!fs.existsSync(fromJsonPath)) {
@@ -116,9 +147,8 @@ async function main() {
       console.error('   Delete all but the correct one before running.');
       process.exit(1);
     }
-    const clBodyFile = path.join(OUTPUT_DIR, clFiles[0]);
+    clBodyFile = path.join(OUTPUT_DIR, clFiles[0]);
     const clBody = fs.readFileSync(clBodyFile, 'utf-8').trim();
-    fs.unlinkSync(clBodyFile);
     console.log(`✍️  Cover letter loaded from output/${clFiles[0]}`);
 
     // Sanity-check cover letter body (word count, em dash, paragraph breaks)
@@ -162,11 +192,24 @@ async function main() {
   console.log(`📄 Resume page count: ${resumePageCount}`);
   if (resumePageCount > 2) {
     console.warn(`⚠️  Resume is ${resumePageCount} pages (target: 2). Trim bullets before submitting.`);
+    if (clBodyFile) {
+      console.warn(`⚠️  Keeping output/${path.basename(clBodyFile)} in place so you can re-run after trimming.`);
+    }
+  } else if (clBodyFile) {
+    fs.unlinkSync(clBodyFile);
   }
 
   // Generate Cover Letter PDF
   const clPath = path.join(OUTPUT_DIR, `${baseName}_cover-letter.pdf`);
-  const clBuffer = await createCoverLetterPDF(myInfo, data, companyName);
+  let clBuffer = await createCoverLetterPDF(myInfo, data, companyName);
+  if (withOverview) {
+    if (fs.existsSync(CAPABILITY_OVERVIEW)) {
+      clBuffer = await appendCapabilityOverview(clBuffer);
+      console.log('📎 Capability overview appended after cover letter');
+    } else {
+      console.warn(`⚠️  --with-overview passed but ${CAPABILITY_OVERVIEW} not found, skipping.`);
+    }
+  }
   fs.writeFileSync(clPath, clBuffer);
 
   console.log('✅ Done!\n');

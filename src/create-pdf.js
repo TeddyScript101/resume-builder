@@ -206,7 +206,7 @@ async function createResumePDF(myInfo, data) {
 }
 
 function createCoverLetterPDF(myInfo, data, companyName) {
-  const doc = new PDFDocument({ size: 'LETTER', margins: { top: 54, bottom: 54, left: 54, right: 54 } });
+  const doc = new PDFDocument({ size: 'A4', margins: { top: 54, bottom: 54, left: 54, right: 54 } });
   const bufP = pdfBuffer(doc);
 
   const W = doc.page.width;
