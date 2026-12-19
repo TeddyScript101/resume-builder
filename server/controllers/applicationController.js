@@ -76,7 +76,7 @@ async function update(req, res) {
     const application = await Application.findByIdAndUpdate(
       req.params.id,
       { company_name, position, resume_content, cover_letter_content, status },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!application) return res.status(404).json({ error: 'Application not found' });
     res.json(application);
